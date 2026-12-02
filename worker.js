@@ -239,6 +239,15 @@ h2.cat-h{font-size:1.2rem;margin:22px 0 10px}
 .card h3{margin:0;font-size:1.02rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .card .pub{color:var(--brand);font-size:.85rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .card .sub{color:var(--muted);font-size:.82rem;margin-top:2px}
+.cw{position:relative}
+.cw .card{padding-right:12px}
+.shr{flex:none;display:inline-flex;align-items:center;justify-content:center;width:40px;height:40px;border-radius:50%;border:1px solid var(--line);background:var(--card);color:var(--brand);cursor:pointer;padding:0}
+.shr:hover{background:var(--chip)}
+.shr svg{width:20px;height:20px;fill:currentColor}
+.cw .shr{position:absolute;right:10px;top:10px;width:36px;height:36px;box-shadow:0 1px 4px rgba(0,0,0,.18)}
+.hero .shr{margin-left:auto}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#323232;color:#fff;padding:10px 18px;border-radius:999px;font-size:.92rem;z-index:20;opacity:0;pointer-events:none;transition:opacity .2s}
+.toast.on{opacity:1}
 .thumb{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:12px;background:var(--chip)}
 .card .thumb{flex:0 0 100%}
 .empty{padding:50px 10px;text-align:center;color:var(--muted)}
@@ -292,6 +301,36 @@ footer .pw{margin-top:20px;padding-top:14px;border-top:1px solid var(--line);dis
 
 const SEARCH_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 14h-.8l-.3-.3A6.5 6.5 0 1 0 14 15.5l.3.3v.8l5 5 1.5-1.5-5-5zm-6 0a4.5 4.5 0 1 1 0-9 4.5 4.5 0 0 1 0 9z"/></svg>';
 
+const SHARE_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 16.1c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11A2.99 2.99 0 1 0 15 5c0 .24.04.47.09.7L8.04 9.81a3 3 0 1 0 0 4.38l7.12 4.16c-.05.21-.08.43-.08.65A2.92 2.92 0 1 0 18 16.1z"/></svg>';
+
+function shareBtn(app, c) {
+  return `<button type="button" class="shr" data-share="/a/${esc(encodeURIComponent(app.id))}" data-title="${esc(app.name + " - " + c.storeName)}" ` +
+    `data-text="${esc("Get " + app.name + " on " + c.storeName)}" aria-label="Share ${esc(app.name)}" title="Share">${SHARE_SVG}</button>`;
+}
+
+const SHARE_JS = `
+(function(){
+  var t;
+  function toast(m){var e=document.getElementById("toast");if(!e)return;e.textContent=m;e.className="toast on";clearTimeout(t);t=setTimeout(function(){e.className="toast"},2200)}
+  function copy(u){
+    if(navigator.clipboard&&window.isSecureContext){return navigator.clipboard.writeText(u).then(function(){toast("Link copied")},function(){old(u)})}
+    old(u)
+  }
+  function old(u){
+    var a=document.createElement("textarea");a.value=u;a.setAttribute("readonly","");a.style.cssText="position:fixed;top:0;left:0;opacity:0";
+    document.body.appendChild(a);a.select();var ok=false;try{ok=document.execCommand("copy")}catch(e){}
+    document.body.removeChild(a);toast(ok?"Link copied":"Copy failed: "+u)
+  }
+  document.addEventListener("click",function(ev){
+    var b=ev.target.closest&&ev.target.closest("[data-share]");if(!b)return;
+    ev.preventDefault();ev.stopPropagation();
+    var u=new URL(b.getAttribute("data-share"),location.origin).toString();
+    if(navigator.share){
+      navigator.share({title:b.getAttribute("data-title")||"",text:b.getAttribute("data-text")||"",url:u}).catch(function(e){if(e&&e.name!=="AbortError")copy(u)});
+    }else{copy(u)}
+  });
+})();`;
+
 function searchBar(q) {
   return `<form class="search" action="/" method="get" role="search"><input type="search" name="q" value="${esc(q)}" ` +
     `placeholder="Search apps" maxlength="60" autocomplete="off" aria-label="Search apps"><button type="submit" aria-label="Search">${SEARCH_SVG}</button></form>`;
@@ -312,13 +351,27 @@ function footerHtml(c) {
     `<div class="pw"><span>\u00a9 ${year} ${esc(s.publisher || c.storeName)}</span><span>Powered by ${esc(POWERED_BY)}</span></div></div></footer>`;
 }
 
-function page(c, title, body, status, q) {
+/** Link-preview tags (WhatsApp, Telegram, Facebook, X ...): title, description and the app's image. */
+function metaTags(c, title, m) {
+  if (!m) return "";
+  let h = `<meta property="og:type" content="website"><meta property="og:site_name" content="${esc(c.storeName)}">` +
+    `<meta property="og:title" content="${esc(m.title)}"><meta property="og:url" content="${esc(m.url)}">` +
+    `<meta name="description" content="${esc(m.desc)}"><meta property="og:description" content="${esc(m.desc)}">`;
+  if (m.image) h += `<meta property="og:image" content="${esc(m.image)}"><meta name="twitter:card" content="${m.wide ? "summary_large_image" : "summary"}"><meta name="twitter:image" content="${esc(m.image)}">`;
+  return h;
+}
+
+function page(c, title, body, status, q, meta) {
+  const nb = new Uint8Array(12);
+  crypto.getRandomValues(nb);
+  const nonce = btoa(String.fromCharCode.apply(null, nb));
   const html = `<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>${esc(title)}</title>
+${metaTags(c, title, meta)}
 <style>${CSS}</style>
 </head><body>
 <div class="top"><div class="in"><a class="brand" href="/">${esc(c.storeName)}</a>${searchBar(q || "")}</div></div>
@@ -326,6 +379,8 @@ function page(c, title, body, status, q) {
 ${body}
 </main>
 ${footerHtml(c)}
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script nonce="${nonce}">${SHARE_JS}</script>
 </body></html>`;
   return new Response(html, {
     status: status || 200,
@@ -333,7 +388,7 @@ ${footerHtml(c)}
       "content-type": "text/html; charset=utf-8",
       "cache-control": "public, max-age=60",
       "content-security-policy":
-        "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' https://github.com https://*.githubusercontent.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+        `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; img-src 'self' https://github.com https://*.githubusercontent.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`,
       "x-content-type-options": "nosniff",
       "referrer-policy": "no-referrer",
     },
@@ -379,8 +434,8 @@ function cardHtml(a, store, c) {
   const plats = PLATFORMS.filter((p) => a.builds[p.id] && safeDownload(a.builds[p.id].url, c, a)).map((p) => p.name);
   const sub = plats.length ? [plats.join(" \u00b7 "), pr && fmtSize(pr.b.size)].filter(Boolean).join(" \u00b7 ") : "No package yet";
   const pub = (c.site && c.site.publisher) || "";
-  return `<a class="card" href="/a/${encodeURIComponent(a.id)}">${thumbHtml(a, c)}${iconHtml(a, c)}<div class="t"><h3>${esc(a.name)}</h3>` +
-    (pub ? `<div class="pub">${esc(pub)}</div>` : "") + `<div class="sub">${esc(sub)}</div></div></a>`;
+  return `<div class="cw"><a class="card" href="/a/${encodeURIComponent(a.id)}">${thumbHtml(a, c)}${iconHtml(a, c)}<div class="t"><h3>${esc(a.name)}</h3>` +
+    (pub ? `<div class="pub">${esc(pub)}</div>` : "") + `<div class="sub">${esc(sub)}</div></div></a>${shareBtn(a, c)}</div>`;
 }
 
 function byName(a, b) { return a.name.localeCompare(b.name); }
@@ -456,13 +511,13 @@ function devHtml(c) {
   return h + `</div>`;
 }
 
-function appPage(c, store, app, downloads) {
+function appPage(c, store, app, downloads, origin) {
   const pr = primaryBuild(app, c);
   const pub = (c.site && c.site.publisher) || "";
   let body = `<a class="back" href="/${app.category ? "?c=" + encodeURIComponent(app.category) : ""}">&larr; ${esc(catName(store, app.category))}</a>`;
   body += `<div class="hero">${iconHtml(app, c)}<div><h1>${esc(app.name)}</h1>` +
     (pub ? `<a class="pub" href="#dev">${esc(pub)}</a>` : "") +
-    `<div class="sub">${esc(catName(store, app.category))}</div></div></div>`;
+    `<div class="sub">${esc(catName(store, app.category))}</div></div>${shareBtn(app, c)}</div>`;
 
   if (pr) {
     const avail = PLATFORMS.filter((p) => app.builds[p.id] && safeDownload(app.builds[p.id].url, c, app));
@@ -500,7 +555,18 @@ function appPage(c, store, app, downloads) {
   for (const p of PLATFORMS) if (app.builds[p.id] && safeDownload(app.builds[p.id].url, c, app)) pills += `<span class="pill">${p.name}</span>`;
   body += `<div class="pills">${pills}</div>`;
   body += devHtml(c);
-  return page(c, app.name + " - " + c.storeName, body);
+  const hasThumb = !!(app.thumb && safeDownload(app.thumb, c, app));
+  const hasIcon = !!safeIcon(app.icon, c, app);
+  const plats = PLATFORMS.filter((p) => app.builds[p.id] && safeDownload(app.builds[p.id].url, c, app)).map((p) => p.name);
+  const desc = (app.desc || (plats.length ? "Download " + app.name + " for " + plats.join(", ") + "." : app.name)).replace(/\s+/g, " ").slice(0, 200);
+  const meta = {
+    title: app.name + " - " + c.storeName,
+    desc,
+    url: origin + "/a/" + encodeURIComponent(app.id),
+    image: hasThumb ? origin + "/i/" + encodeURIComponent(app.id) + "/thumb" : hasIcon ? origin + "/i/" + encodeURIComponent(app.id) + "/icon" : "",
+    wide: hasThumb,
+  };
+  return page(c, app.name + " - " + c.storeName, body, 200, "", meta);
 }
 
 function notFound(c, text) {
@@ -562,7 +628,23 @@ export default {
     if (m) {
       const app = store.apps.find((a) => a.id === safeDecode(m[1]));
       if (!app) return notFound(c, "This app was not found.");
-      return appPage(c, store, app, await getCount(env, app.id));
+      return appPage(c, store, app, await getCount(env, app.id), url.origin);
+    }
+
+    // app image through this Worker (crawlers like WhatsApp do not follow GitHub's download redirects reliably)
+    m = path.match(/^\/i\/([^/]+)\/(icon|thumb)$/);
+    if (m) {
+      const app = store.apps.find((a) => a.id === safeDecode(m[1]));
+      const src = app ? safeDownload(m[2] === "icon" ? app.icon : app.thumb, c, app) : null;
+      if (!src) return new Response("Not found", { status: 404 });
+      const hdr = { "User-Agent": "sgv-app-store-worker" };
+      if (c.token) hdr.Authorization = "Bearer " + c.token;
+      const up = await fetch(src, { headers: hdr, redirect: "follow", cf: { cacheTtl: 86400, cacheEverything: true } });
+      if (!up.ok) return new Response("Not found", { status: 404 });
+      const ct = (up.headers.get("content-type") || "").toLowerCase();
+      const ext = new URL(src).pathname.toLowerCase();
+      const type = ct.startsWith("image/") ? ct : ext.endsWith(".png") ? "image/png" : ext.endsWith(".webp") ? "image/webp" : "image/jpeg";
+      return new Response(up.body, { headers: { "content-type": type, "cache-control": "public, max-age=86400", "x-content-type-options": "nosniff" } });
     }
 
     m = path.match(/^\/d\/([^/]+)\/([^/]+)$/);
