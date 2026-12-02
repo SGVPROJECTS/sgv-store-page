@@ -1,12 +1,16 @@
 /**
- * SGV APP STORE - public store page (Cloudflare Worker, single file, no Wrangler / Node needed).
+ * APP STORE (powered by SGV STUDIO) - public store page (Cloudflare Worker, single file, no Wrangler / Node needed).
  * Paste this whole file into: Workers & Pages -> your Worker -> Edit code -> Deploy.
  *
  * Reads apps.json from the central repo (SGVPROJECTS/sgv-app-store, main) and renders:
  *   /                 store home: categories -> apps      (?c=<categoryId> filters one category, ?q=<text> searches name + description)
- *   /a/<appId>        one app: Install / Download per platform (Android, Windows, Portable)
+ *   /a/<appId>        one app: Install / Download per platform (Android, Windows, Portable), screenshots, description
  *   /d/<appId>/<plat> 302 redirect to that package on the app repo's GitHub release
  *   /healthz          plain "ok" (for a quick check)
+ *
+ * Store name, publisher, developer info, support email, website and address come from the "store" object of apps.json
+ * (admin app -> Store info). Download counts need the optional KV binding STATS (see wrangler.jsonc); without it the
+ * page simply shows no download number. A count is raised each time /d/<app>/<platform> is opened (approximate).
  *
  * Optional settings (Worker -> Settings -> Variables): OWNER, REPO, BRANCH, PATH, STORE_NAME, GH_TOKEN (secret).
  * Only the current url/size/sha256/version/vname of a build is used; "history" is admin-only and ignored.
@@ -17,7 +21,7 @@ const DEFAULTS = {
   REPO: "sgv-app-store",
   BRANCH: "main",
   PATH: "apps.json",
-  STORE_NAME: "SGV App Store",
+  STORE_NAME: "APP STORE",
 };
 
 const PLATFORMS = [
@@ -94,20 +98,39 @@ function parseStore(text) {
         vname: str(o.vname),
       };
     }
+    const shots = [];
+    for (const sh of arr(x.shots).slice(0, 8)) {
+      const url = str(sh && sh.url);
+      if (!url) continue;
+      shots.push({ url, w: Number(sh.w) > 0 ? Math.round(Number(sh.w)) : 0, h: Number(sh.h) > 0 ? Math.round(Number(sh.h)) : 0 });
+    }
     apps.push({
       id,
       name: str(x.name) || id,
       category: str(x.category),
-      desc: str(x.desc),
+      desc: str(x.desc).slice(0, 1000),
+      shots,
       repo: str(x.repo) || "sgvapp-" + id,
       icon: str(x.icon),
+      thumb: str(x.thumb),
       builds,
     });
   }
   // a category with no visible app is not shown; an app of an unknown category goes to "Others"
   const known = new Set(cats.map((k) => k.id));
   for (const a of apps) if (!known.has(a.category)) a.category = "";
-  return { cats, apps };
+  const st = root && root.store && typeof root.store === "object" ? root.store : {};
+  const email = str(st.email).slice(0, 100);
+  const website = str(st.website).slice(0, 200);
+  const info = {
+    name: str(st.name).slice(0, 30),
+    publisher: str(st.publisher).slice(0, 60),
+    about: str(st.about).slice(0, 1000),
+    email: /^[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(email) ? email : "",
+    website: /^https:\/\/[^\s"'<>]+$/.test(website) ? website : "",
+    address: str(st.address).slice(0, 200),
+  };
+  return { cats, apps, info };
 }
 
 async function loadStore(c, ctx) {
@@ -188,53 +211,108 @@ function versionText(b) {
 
 /* ----------------------------------------------------------------- pages */
 
+const POWERED_BY = "SGV STUDIO";
+
 const CSS = `
-:root{--bg:#f5f7fb;--card:#fff;--text:#16202e;--muted:#5d6b7e;--line:#dde3ec;--brand:#1f5fbf;--brand-text:#fff;--chip:#e8eef8}
-@media (prefers-color-scheme:dark){:root{--bg:#0f141b;--card:#18202b;--text:#e8edf4;--muted:#9aa8ba;--line:#2a3544;--brand:#4b8df0;--brand-text:#0b1220;--chip:#223045}}
+:root{--bg:#fff;--card:#fff;--text:#1f1f1f;--muted:#5f6368;--line:#dadce0;--brand:#0b57d0;--brand-text:#fff;--chip:#eef2fa;--bar:#f3f6fc}
+@media (prefers-color-scheme:dark){:root{--bg:#131314;--card:#1e1f20;--text:#e3e3e3;--muted:#a8abb0;--line:#3c4043;--brand:#a8c7fa;--brand-text:#062e6f;--chip:#282a2c;--bar:#1b1c1d}}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);font:16px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.45 "Google Sans",Roboto,system-ui,-apple-system,Segoe UI,sans-serif}
 a{color:inherit;text-decoration:none}
-.wrap{max-width:860px;margin:0 auto;padding:0 14px 40px}
-header{padding:20px 0 10px}
-header h1{margin:0;font-size:1.5rem}
-header h1 a{color:var(--brand)}
-header p{margin:4px 0 0;color:var(--muted);font-size:.95rem}
-.chips{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
-.chip{padding:6px 14px;border-radius:999px;background:var(--chip);font-size:.9rem}
-.chip.on{background:var(--brand);color:var(--brand-text)}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
-.card{display:flex;gap:12px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px}
-.ico{flex:none;width:56px;height:56px;border-radius:13px;background:var(--chip);color:var(--brand);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:1.5rem;overflow:hidden}
+.wrap{max-width:900px;margin:0 auto;padding:0 16px}
+.top{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line)}
+.top .in{max-width:900px;margin:0 auto;padding:10px 16px;display:flex;align-items:center;gap:12px}
+.brand{flex:none;font-weight:700;font-size:1.15rem;letter-spacing:.04em;color:var(--brand)}
+.search{flex:1;min-width:0;display:flex;align-items:center;background:var(--bar);border-radius:999px;padding:0 6px 0 16px}
+.search input{flex:1;min-width:0;border:0;background:transparent;color:var(--text);font:inherit;padding:10px 0;outline:0}
+.search button{flex:none;border:0;background:transparent;color:var(--muted);padding:8px;display:flex;cursor:pointer}
+.search svg{width:22px;height:22px;fill:currentColor}
+.chips{display:flex;gap:8px;overflow-x:auto;padding:14px 0 4px;scrollbar-width:none}
+.chip{flex:none;padding:7px 16px;border-radius:10px;border:1px solid var(--line);font-size:.92rem}
+.chip.on{background:var(--chip);border-color:var(--chip);color:var(--brand);font-weight:600}
+h2.cat-h{font-size:1.2rem;margin:22px 0 10px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:12px}
+.card{display:flex;flex-wrap:wrap;align-items:center;gap:12px;border:1px solid var(--line);border-radius:16px;padding:12px;background:var(--card)}
+.ico{flex:none;width:64px;height:64px;border-radius:22%;background:var(--chip);color:var(--brand);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:1.7rem;overflow:hidden}
 .ico img{width:100%;height:100%;object-fit:cover}
-.card .t{min-width:0}
-.card h3{margin:0;font-size:1.05rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.card p{margin:2px 0 6px;color:var(--muted);font-size:.9rem;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.tags{display:flex;flex-wrap:wrap;gap:5px}
-.tag{font-size:.75rem;padding:2px 8px;border-radius:999px;background:var(--chip);color:var(--muted)}
-.empty{padding:40px 10px;text-align:center;color:var(--muted)}
-.back{display:inline-block;margin:14px 0 4px;color:var(--brand)}
-.hero{display:flex;gap:16px;align-items:center;margin:8px 0 16px}
-.hero .ico{width:84px;height:84px;border-radius:20px;font-size:2.4rem}
-.hero h2{margin:0;font-size:1.5rem}
-.hero .cat{color:var(--muted);font-size:.95rem}
-.desc{white-space:pre-wrap;margin:0 0 18px}
-.row{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin-bottom:10px}
-.row .top{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.card .t{min-width:0;flex:1 1 0}
+.card h3{margin:0;font-size:1.02rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.card .pub{color:var(--brand);font-size:.85rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card .sub{color:var(--muted);font-size:.82rem;margin-top:2px}
+.thumb{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:12px;background:var(--chip)}
+.card .thumb{flex:0 0 100%}
+.empty{padding:50px 10px;text-align:center;color:var(--muted)}
+.found{color:var(--muted);font-size:.9rem;margin:14px 0 4px}
+.found a{color:var(--brand)}
+.back{display:inline-block;margin:14px 0 2px;color:var(--brand);font-size:.95rem}
+.hero{display:flex;gap:18px;align-items:flex-start;margin:10px 0 18px}
+.hero .ico{width:96px;height:96px;font-size:2.6rem}
+.hero h1{margin:0;font-size:1.65rem;line-height:1.2}
+.hero .pub{display:inline-block;margin-top:6px;color:var(--brand);font-weight:600}
+.hero .sub{color:var(--muted);font-size:.9rem;margin-top:2px}
+.stats{display:flex;align-items:stretch;margin:6px 0 20px}
+.stats .s{flex:1;text-align:center;padding:2px 6px;border-left:1px solid var(--line)}
+.stats .s:first-child{border-left:0}
+.stats b{display:block;font-size:1.05rem}
+.stats span{color:var(--muted);font-size:.85rem}
+.install{display:block;text-align:center;background:var(--brand);color:var(--brand-text);padding:13px 20px;border-radius:999px;font-weight:600;font-size:1.05rem}
+.avail{text-align:center;color:var(--muted);font-size:.86rem;margin:8px 0 18px}
+details.more{margin:0 0 10px}
+details.more>summary{cursor:pointer;color:var(--brand);padding:6px 2px;font-weight:600}
+.row{border:1px solid var(--line);border-radius:14px;padding:12px;margin:8px 0}
+.row .tp{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .row .pn{font-weight:600}
 .row .meta{color:var(--muted);font-size:.88rem}
-.btn{display:inline-block;background:var(--brand);color:var(--brand-text);padding:9px 20px;border-radius:10px;font-weight:600;white-space:nowrap}
-details{margin-top:8px;color:var(--muted);font-size:.85rem}
+.btn{display:inline-block;border:1px solid var(--line);color:var(--brand);padding:8px 18px;border-radius:999px;font-weight:600;white-space:nowrap}
+.sec{display:flex;align-items:center;font-size:1.2rem;margin:26px 0 10px;font-weight:600}
+.shots{display:flex;gap:10px;overflow-x:auto;scroll-snap-type:x mandatory;padding-bottom:8px}
+.shots a{flex:none;scroll-snap-align:start}
+.shots img{display:block;height:340px;width:auto;max-width:none;border-radius:14px;border:1px solid var(--line);background:var(--chip)}
+.shots img.land{height:200px}
+.desc{white-space:pre-wrap;margin:0}
+.pills{display:flex;flex-wrap:wrap;gap:10px;margin:18px 0 0}
+.pill{padding:9px 18px;border-radius:12px;border:1px solid var(--line);font-size:.95rem}
+.dev{border:1px solid var(--line);border-radius:16px;padding:14px}
+.dev .who{font-weight:600}
+.dev p{margin:8px 0 0;white-space:pre-wrap;color:var(--muted)}
+.dev ul{list-style:none;margin:12px 0 0;padding:0}
+.dev li{padding:6px 0;border-top:1px solid var(--line)}
+.dev li a{color:var(--brand)}
+details.sum{margin-top:10px;color:var(--muted);font-size:.85rem}
 summary{cursor:pointer}
 code{display:block;word-break:break-all;margin-top:4px;font:12px/1.4 ui-monospace,Menlo,Consolas,monospace;color:var(--text)}
-.search{display:flex;gap:8px;margin:12px 0 4px}
-.search input{flex:1;min-width:0;padding:10px 14px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--text);font:inherit}
-.search button{padding:10px 18px;border:0;border-radius:10px;background:var(--brand);color:var(--brand-text);font:inherit;font-weight:600}
-.found{color:var(--muted);font-size:.9rem;margin:10px 0}
-.found a{color:var(--brand)}
-footer{margin-top:30px;text-align:center;color:var(--muted);font-size:.8rem}
+footer{margin-top:40px;border-top:1px solid var(--line);background:var(--bar);padding:22px 0 30px;color:var(--muted);font-size:.9rem}
+footer .cols{display:flex;flex-wrap:wrap;gap:24px 40px}
+footer .cols>div{min-width:200px;flex:1 1 220px}
+footer b{display:block;color:var(--text);margin-bottom:6px}
+footer p{margin:0 0 4px;white-space:pre-wrap}
+footer a{color:var(--brand)}
+footer .pw{margin-top:20px;padding-top:14px;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px}
 `;
 
-function page(c, title, body, status) {
+const SEARCH_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 14h-.8l-.3-.3A6.5 6.5 0 1 0 14 15.5l.3.3v.8l5 5 1.5-1.5-5-5zm-6 0a4.5 4.5 0 1 1 0-9 4.5 4.5 0 0 1 0 9z"/></svg>';
+
+function searchBar(q) {
+  return `<form class="search" action="/" method="get" role="search"><input type="search" name="q" value="${esc(q)}" ` +
+    `placeholder="Search apps" maxlength="60" autocomplete="off" aria-label="Search apps"><button type="submit" aria-label="Search">${SEARCH_SVG}</button></form>`;
+}
+
+function footerHtml(c) {
+  const s = c.site || {};
+  const left = `<div><b>${esc(c.storeName)}</b>` +
+    `<p>${esc(s.publisher || "")}</p>` + (s.about ? `<p>${esc(s.about.length > 220 ? s.about.slice(0, 220) + "\u2026" : s.about)}</p>` : "") + `</div>`;
+  let contact = "";
+  if (s.email) contact += `<p>Support: <a href="mailto:${esc(s.email)}">${esc(s.email)}</a></p>`;
+  if (s.website) contact += `<p>Website: <a href="${esc(s.website)}" rel="noopener noreferrer" target="_blank">${esc(s.website.replace(/^https:\/\//, ""))}</a></p>`;
+  if (s.address) contact += `<p>${esc(s.address)}</p>`;
+  const right = contact ? `<div><b>Contact</b>${contact}</div>` : "";
+  const links = `<div><b>Browse</b><p><a href="/">All apps</a></p></div>`;
+  const year = new Date().getFullYear();
+  return `<footer><div class="wrap"><div class="cols">${left}${right}${links}</div>` +
+    `<div class="pw"><span>\u00a9 ${year} ${esc(s.publisher || c.storeName)}</span><span>Powered by ${esc(POWERED_BY)}</span></div></div></footer>`;
+}
+
+function page(c, title, body, status, q) {
   const html = `<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8">
@@ -242,11 +320,13 @@ function page(c, title, body, status) {
 <meta name="color-scheme" content="light dark">
 <title>${esc(title)}</title>
 <style>${CSS}</style>
-</head><body><div class="wrap">
-<header><h1><a href="/">${esc(c.storeName)}</a></h1><p>Apps for Android, Windows and portable use</p></header>
+</head><body>
+<div class="top"><div class="in"><a class="brand" href="/">${esc(c.storeName)}</a>${searchBar(q || "")}</div></div>
+<main class="wrap">
 ${body}
-<footer>${esc(c.storeName)}</footer>
-</div></body></html>`;
+</main>
+${footerHtml(c)}
+</body></html>`;
   return new Response(html, {
     status: status || 200,
     headers: {
@@ -267,36 +347,59 @@ function iconHtml(app, c) {
   return `<div class="ico">${esc(letter)}</div>`;
 }
 
+/** Thumbnail (wide cover image) must be a release asset of the same repo, else none is shown. */
+function thumbHtml(app, c) {
+  const src = app.thumb ? safeDownload(app.thumb, c, app) : null;
+  if (!src) return "";
+  return `<img class="thumb" src="${esc(src)}" alt="" loading="lazy" referrerpolicy="no-referrer">`;
+}
+
 function catName(store, id) {
   const k = store.cats.find((x) => x.id === id);
   return k ? k.name : "Others";
 }
 
-function cardHtml(a, c) {
-  const tags = PLATFORMS.filter((p) => a.builds[p.id]).map((p) => `<span class="tag">${p.name}</span>`).join("");
-  return `<a class="card" href="/a/${encodeURIComponent(a.id)}">${iconHtml(a, c)}<div class="t"><h3>${esc(a.name)}</h3>` +
-    `<p>${esc(a.desc)}</p><div class="tags">${tags || '<span class="tag">No package yet</span>'}</div></div></a>`;
+/** First package a visitor should get: Android, else the first one that exists and is a valid release link. */
+function primaryBuild(app, c) {
+  for (const p of PLATFORMS) {
+    const b = app.builds[p.id];
+    if (b && safeDownload(b.url, c, app)) return { p, b };
+  }
+  return null;
+}
+
+function fmtCount(n) {
+  if (n < 1000) return String(n);
+  if (n < 1000000) return Math.floor(n / 100) / 10 + "K+";
+  return Math.floor(n / 100000) / 10 + "M+";
+}
+
+function cardHtml(a, store, c) {
+  const pr = primaryBuild(a, c);
+  const plats = PLATFORMS.filter((p) => a.builds[p.id] && safeDownload(a.builds[p.id].url, c, a)).map((p) => p.name);
+  const sub = plats.length ? [plats.join(" \u00b7 "), pr && fmtSize(pr.b.size)].filter(Boolean).join(" \u00b7 ") : "No package yet";
+  const pub = (c.site && c.site.publisher) || "";
+  return `<a class="card" href="/a/${encodeURIComponent(a.id)}">${thumbHtml(a, c)}${iconHtml(a, c)}<div class="t"><h3>${esc(a.name)}</h3>` +
+    (pub ? `<div class="pub">${esc(pub)}</div>` : "") + `<div class="sub">${esc(sub)}</div></div></a>`;
 }
 
 function byName(a, b) { return a.name.localeCompare(b.name); }
 
-function searchBar(q) {
-  return `<form class="search" action="/" method="get" role="search"><input type="search" name="q" value="${esc(q)}" ` +
-    `placeholder="Search apps" maxlength="60" autocomplete="off" aria-label="Search apps"><button type="submit">Search</button></form>`;
-}
-
 function homePage(c, store, url) {
   const q = str(url.searchParams.get("q")).slice(0, 60);
 
-  // search: flat result list over all categories (name + description, case-insensitive)
+  // search: flat result list over all apps (name + description + category + publisher, case-insensitive)
   if (q) {
     const needle = q.toLowerCase();
-    const hits = store.apps.filter((a) => (a.name + " " + a.desc).toLowerCase().includes(needle)).sort(byName);
-    let body = searchBar(q) + `<p class="found">${hits.length} ${hits.length === 1 ? "result" : "results"} for \u201c${esc(q)}\u201d \u00b7 <a href="/">Clear</a></p>`;
+    const pub = (c.site && c.site.publisher) || "";
+    const hits = store.apps
+      .filter((a) => (a.name + " " + a.desc + " " + catName(store, a.category) + " " + pub).toLowerCase().includes(needle))
+      .sort(byName);
+    let body = `<p class="found">${hits.length} ${hits.length === 1 ? "result" : "results"} for \u201c${esc(q)}\u201d \u00b7 <a href="/">Clear</a></p>`;
     body += hits.length
-      ? `<section class="grid">${hits.map((a) => cardHtml(a, c)).join("")}</section>`
+      ? `<section class="grid">${hits.map((a) => cardHtml(a, store, c)).join("")}</section>`
       : `<div class="empty">No app matches your search.</div>`;
-    return page(c, q + " - " + c.storeName, body);
+    return page(c, q + " - " + c.storeName, body, 200, q);
   }
 
   const wanted = str(url.searchParams.get("c"));
@@ -310,8 +413,7 @@ function homePage(c, store, url) {
     chips += `<a class="chip${active === k.id ? " on" : ""}" href="/?c=${encodeURIComponent(k.id)}">${esc(k.name)}</a>`;
   }
 
-  let body = store.apps.length ? searchBar("") : "";
-  if (shownCats.length) body += `<nav class="chips">${chips}</nav>`;
+  let body = shownCats.length ? `<nav class="chips">${chips}</nav>` : "";
   let any = false;
   for (const k of shownCats) {
     if (active && active !== k.id) continue;
@@ -320,30 +422,84 @@ function homePage(c, store, url) {
       .sort(byName);
     if (!list.length) continue;
     any = true;
-    body += `<h2 style="font-size:1.1rem;margin:18px 0 8px">${esc(k.name)}</h2><section class="grid">`;
-    for (const a of list) body += cardHtml(a, c);
+    body += `<h2 class="cat-h">${esc(k.name)}</h2><section class="grid">`;
+    for (const a of list) body += cardHtml(a, store, c);
     body += `</section>`;
   }
   if (!any) body += `<div class="empty">No apps in the store yet.</div>`;
   return page(c, c.storeName, body);
 }
 
-function appPage(c, store, app) {
-  let body = `<a class="back" href="/${app.category ? "?c=" + encodeURIComponent(app.category) : ""}">&larr; ${esc(catName(store, app.category))}</a>`;
-  body += `<div class="hero">${iconHtml(app, c)}<div><h2>${esc(app.name)}</h2><div class="cat">${esc(catName(store, app.category))}</div></div></div>`;
-  if (app.desc) body += `<p class="desc">${esc(app.desc)}</p>`;
-
-  let rows = "";
-  for (const p of PLATFORMS) {
-    const b = app.builds[p.id];
-    if (!b || !safeDownload(b.url, c, app)) continue;
-    const meta = [versionText(b), fmtSize(b.size)].filter(Boolean).join(" \u00b7 ");
-    rows += `<div class="row"><div class="top"><div><div class="pn">${p.name}</div><div class="meta">${esc(meta)}</div></div>` +
-      `<a class="btn" href="/d/${encodeURIComponent(app.id)}/${p.id}" rel="nofollow">${actionLabel(p.id, b)}</a></div>`;
-    if (b.sha256) rows += `<details><summary>SHA-256</summary><code>${esc(b.sha256)}</code></details>`;
-    rows += `</div>`;
+function shotsHtml(app, c) {
+  let out = "";
+  for (const sh of app.shots) {
+    const src = safeDownload(sh.url, c, app);
+    if (!src) continue;
+    const dims = sh.w && sh.h ? ` width="${sh.w}" height="${sh.h}"` : "";
+    const cls = sh.w && sh.h && sh.w > sh.h ? ' class="land"' : "";
+    out += `<a href="${esc(src)}" target="_blank" rel="noopener noreferrer"><img${cls}${dims} src="${esc(src)}" alt="Screenshot of ${esc(app.name)}" loading="lazy" referrerpolicy="no-referrer"></a>`;
   }
-  body += rows || `<div class="empty">No package has been published for this app yet.</div>`;
+  return out ? `<div class="shots">${out}</div>` : "";
+}
+
+function devHtml(c) {
+  const s = c.site || {};
+  if (!s.publisher && !s.about && !s.email && !s.website && !s.address) return "";
+  let h = `<h2 class="sec" id="dev">Developer info</h2><div class="dev">`;
+  if (s.publisher) h += `<div class="who">${esc(s.publisher)}</div>`;
+  if (s.about) h += `<p>${esc(s.about)}</p>`;
+  let li = "";
+  if (s.email) li += `<li>Support email: <a href="mailto:${esc(s.email)}">${esc(s.email)}</a></li>`;
+  if (s.website) li += `<li>Website: <a href="${esc(s.website)}" rel="noopener noreferrer" target="_blank">${esc(s.website.replace(/^https:\/\//, ""))}</a></li>`;
+  if (s.address) li += `<li>Address: ${esc(s.address)}</li>`;
+  if (li) h += `<ul>${li}</ul>`;
+  return h + `</div>`;
+}
+
+function appPage(c, store, app, downloads) {
+  const pr = primaryBuild(app, c);
+  const pub = (c.site && c.site.publisher) || "";
+  let body = `<a class="back" href="/${app.category ? "?c=" + encodeURIComponent(app.category) : ""}">&larr; ${esc(catName(store, app.category))}</a>`;
+  body += `<div class="hero">${iconHtml(app, c)}<div><h1>${esc(app.name)}</h1>` +
+    (pub ? `<a class="pub" href="#dev">${esc(pub)}</a>` : "") +
+    `<div class="sub">${esc(catName(store, app.category))}</div></div></div>`;
+
+  if (pr) {
+    const avail = PLATFORMS.filter((p) => app.builds[p.id] && safeDownload(app.builds[p.id].url, c, app));
+    const stats = [];
+    const ver = versionText(pr.b);
+    if (ver) stats.push([ver.replace(/^release /, "#"), "Version"]);
+    if (pr.b.size) stats.push([fmtSize(pr.b.size), "Size"]);
+    if (downloads !== null && downloads !== undefined) stats.push([fmtCount(downloads), "Downloads"]);
+    else stats.push([String(avail.length), avail.length === 1 ? "Platform" : "Platforms"]);
+    body += `<div class="stats">${stats.map((x) => `<div class="s"><b>${esc(x[0])}</b><span>${esc(x[1])}</span></div>`).join("")}</div>`;
+    body += `<a class="install" href="/d/${encodeURIComponent(app.id)}/${pr.p.id}" rel="nofollow">${actionLabel(pr.p.id, pr.b)}${avail.length > 1 ? " \u00b7 " + pr.p.name : ""}</a>`;
+    body += `<div class="avail">Available for ${esc(avail.map((p) => p.name).join(", "))}</div>`;
+    if (avail.length > 1 || pr.b.sha256) {
+      let rows = "";
+      for (const p of avail) {
+        const b = app.builds[p.id];
+        const meta = [versionText(b), fmtSize(b.size)].filter(Boolean).join(" \u00b7 ");
+        rows += `<div class="row"><div class="tp"><div><div class="pn">${p.name}</div><div class="meta">${esc(meta)}</div></div>` +
+          `<a class="btn" href="/d/${encodeURIComponent(app.id)}/${p.id}" rel="nofollow">${actionLabel(p.id, b)}</a></div>`;
+        if (b.sha256) rows += `<details class="sum"><summary>SHA-256</summary><code>${esc(b.sha256)}</code></details>`;
+        rows += `</div>`;
+      }
+      body += `<details class="more"><summary>${avail.length > 1 ? "All downloads" : "Checksum"}</summary>${rows}</details>`;
+    }
+  } else {
+    body += `<div class="empty">No package has been published for this app yet.</div>`;
+  }
+
+  const th = thumbHtml(app, c);
+  if (th) body += `<div style="margin:14px 0 0">${th}</div>`;
+  const shots = shotsHtml(app, c);
+  if (shots) body += `<div style="margin-top:18px">${shots}</div>`;
+  if (app.desc) body += `<h2 class="sec">About this app</h2><p class="desc">${esc(app.desc)}</p>`;
+  let pills = `<a class="pill" href="/${app.category ? "?c=" + encodeURIComponent(app.category) : ""}">${esc(catName(store, app.category))}</a>`;
+  for (const p of PLATFORMS) if (app.builds[p.id] && safeDownload(app.builds[p.id].url, c, app)) pills += `<span class="pill">${p.name}</span>`;
+  body += `<div class="pills">${pills}</div>`;
+  body += devHtml(c);
   return page(c, app.name + " - " + c.storeName, body);
 }
 
@@ -355,6 +511,27 @@ function notFound(c, text) {
 function unavailable(c) {
   return page(c, c.storeName,
     `<div class="empty">The store list cannot be loaded right now. Please try again in a minute.</div>`, 503);
+}
+
+/* ------------------------------------------------------- download counter */
+
+/** Total downloads of an app, or null when the KV binding STATS is not set up. */
+async function getCount(env, id) {
+  if (!env || !env.STATS) return null;
+  try {
+    const v = await env.STATS.get("dl:" + id);
+    const n = parseInt(v || "0", 10);
+    return n > 0 ? n : 0;
+  } catch (e) { return null; }
+}
+
+/** +1 (approximate: two downloads at the same instant can count as one). Never throws. */
+async function bump(env, id) {
+  try {
+    const k = "dl:" + id;
+    const n = parseInt((await env.STATS.get(k)) || "0", 10) || 0;
+    await env.STATS.put(k, String(n + 1));
+  } catch (e) { /* counting must never break a download */ }
 }
 
 /* ---------------------------------------------------------------- router */
@@ -376,13 +553,16 @@ export default {
     } catch (e) {
       return unavailable(c);
     }
+    c.site = store.info || {};
+    if (c.site.name) c.storeName = c.site.name;
 
     if (path === "/") return homePage(c, store, url);
 
     let m = path.match(/^\/a\/([^/]+)$/);
     if (m) {
       const app = store.apps.find((a) => a.id === safeDecode(m[1]));
-      return app ? appPage(c, store, app) : notFound(c, "This app was not found.");
+      if (!app) return notFound(c, "This app was not found.");
+      return appPage(c, store, app, await getCount(env, app.id));
     }
 
     m = path.match(/^\/d\/([^/]+)\/([^/]+)$/);
@@ -393,6 +573,7 @@ export default {
       if (!build) return notFound(c, "This download was not found.");
       const target = safeDownload(build.url, c, app);
       if (!target) return notFound(c, "This download is not available.");
+      if (request.method === "GET" && env && env.STATS && ctx && ctx.waitUntil) ctx.waitUntil(bump(env, app.id));
       return new Response(null, {
         status: 302,
         headers: { location: target, "cache-control": "no-store", "referrer-policy": "no-referrer" },
