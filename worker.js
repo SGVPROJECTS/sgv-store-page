@@ -1,4 +1,3 @@
-
 /**
  * APP STORE (powered by SGV STUDIO)
  * Cloudflare Worker - single file
@@ -6,7 +5,7 @@
  * Version history:
  * - Current version is the main Install/Download button.
  * - Previous versions appear under "Older versions".
- * - Each previous version can show its version, file size and upload date.
+ * - Each previous version shows its version, file size and upload date.
  * - Previous versions download using ?v=<version>.
  */
 
@@ -119,34 +118,46 @@ function parseStore(text) {
 
       /* PREVIOUS VERSION HISTORY */
       const history = [];
+      const seenVer = new Set();
+      const rawHistory = arr(o.history).slice(0, 20);
 
-      for (const h of arr(o.history).slice(0, 20)) {
-        if (
-          !h ||
-          typeof h !== "object" ||
-          !str(h.url) ||
-          !(Number(h.version) > 0)
-        ) {
+      for (let idx = 0; idx < rawHistory.length; idx++) {
+        const h = rawHistory[idx];
+        if (!h || typeof h !== "object" || !str(h.url)) {
           continue;
         }
+
+        const rawVer = Number(h.version);
+        const ver =
+          Number.isFinite(rawVer) && rawVer > 0
+            ? Math.floor(rawVer)
+            : idx + 1;
+
+        if (seenVer.has(ver)) continue;
+        seenVer.add(ver);
+
+        const rawDate =
+          h.uploadedAt ?? h.createdAt ?? h.timestamp ?? "";
 
         history.push({
           url: str(h.url),
           size: Number(h.size) > 0 ? Number(h.size) : 0,
           sha256: str(h.sha256),
-          version: Number(h.version),
+          version: ver,
           vname: str(h.vname),
-          uploadedAt: str(
-            h.uploadedAt || h.createdAt || h.timestamp
-          ),
+          uploadedAt: str(rawDate),
         });
       }
 
+      const curVerRaw = Number(o.version);
       builds[p.id] = {
         url: str(o.url),
         size: Number(o.size) > 0 ? Number(o.size) : 0,
         sha256: str(o.sha256),
-        version: Number(o.version) > 0 ? Number(o.version) : 0,
+        version:
+          Number.isFinite(curVerRaw) && curVerRaw > 0
+            ? Math.floor(curVerRaw)
+            : 0,
         vname: str(o.vname),
         history,
       };
@@ -262,6 +273,7 @@ function arr(v) {
 }
 
 function str(v) {
+  if (typeof v === "number" && Number.isFinite(v)) return String(v).trim();
   return typeof v === "string" ? v.trim() : "";
 }
 
@@ -318,10 +330,6 @@ function safeDownload(url, c, app) {
   return u.toString();
 }
 
-function safeIcon(url, c, app) {
-  return url ? safeDownload(url, c, app) : null;
-}
-
 function isApk(url) {
   try {
     return new URL(url).pathname.toLowerCase().endsWith(".apk");
@@ -337,8 +345,12 @@ function actionLabel(platform, build) {
 }
 
 function versionText(b) {
-  if (b.vname) return "v" + b.vname;
-  return b.version ? "release " + b.version : "";
+  const cleanName = str(b && b.vname).replace(/^v/i, "");
+  if (cleanName && b.version) {
+    return `v${cleanName} (#${b.version})`;
+  }
+  if (cleanName) return "v" + cleanName;
+  return b && b.version ? "release " + b.version : "";
 }
 
 /* VERSION UPLOAD DATE */
@@ -348,18 +360,24 @@ function versionDate(b) {
 
   if (!raw) return "Upload date not recorded";
 
-  const d = new Date(raw);
+  const num = Number(raw);
+  const d =
+    /^\d+$/.test(raw) && Number.isFinite(num)
+      ? new Date(raw.length === 10 ? num * 1000 : num)
+      : new Date(raw);
 
   if (!Number.isFinite(d.getTime())) {
     return "Upload date not recorded";
   }
 
-  return "Uploaded " +
+  return (
+    "Uploaded " +
     new Intl.DateTimeFormat("en-IN", {
       dateStyle: "medium",
       timeStyle: "short",
       timeZone: "Asia/Kolkata",
-    }).format(d);
+    }).format(d)
+  );
 }
 
 /* PAGE DESIGN */
@@ -420,6 +438,8 @@ details.more>summary{cursor:pointer;color:var(--brand);padding:6px 2px;font-weig
 .row .tp{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .row .pn{font-weight:600}
 .row .meta{color:var(--muted);font-size:.88rem}
+.old-row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:8px;padding-top:8px;border-top:1px dashed var(--line)}
+.old-meta{color:var(--muted);font-size:.85rem;min-width:0;flex:1}
 .btn{display:inline-block;border:1px solid var(--line);color:var(--brand);padding:8px 18px;border-radius:999px;font-weight:600;white-space:nowrap}
 .sec{display:flex;align-items:center;font-size:1.2rem;margin:26px 0 10px;font-weight:600}
 .shots{display:flex;gap:10px;overflow-x:auto;scroll-snap-type:x mandatory;padding-bottom:8px}
@@ -705,13 +725,9 @@ function homePage(c, store, url) {
 function shotsHtml(app, c) {
   let out = "";
 
-  for (const sh of app.shots) {
-    const src = imgSrc(
-      app,
-      "s" + app.shots.indexOf(sh),
-      sh.url,
-      c
-    );
+  for (let i = 0; i < app.shots.length; i++) {
+    const sh = app.shots[i];
+    const src = imgSrc(app, "s" + i, sh.url, c);
 
     if (!src) continue;
 
@@ -815,7 +831,11 @@ function appPage(c, store, app, downloads) {
     body +=
       `<div class="avail">Available for ${esc(avail.map((p) => p.name).join(", "))}</div>`;
 
-    if (avail.length > 1 || pr.b.sha256 || pr.b.history.length) {
+    const hasAnyHistory = avail.some((p) =>
+      app.builds[p.id].history.some((h) => safeDownload(h.url, c, app))
+    );
+
+    if (avail.length > 1 || pr.b.sha256 || hasAnyHistory) {
       let rows = "";
 
       for (const p of avail) {
@@ -842,7 +862,7 @@ function appPage(c, store, app, downloads) {
 
         if (olds.length) {
           rows +=
-            `<details class="sum"><summary>Older versions (${olds.length})</summary>`;
+            `<details class="sum" open><summary>Older versions (${olds.length})</summary>`;
 
           for (const h of olds) {
             const hm = [
@@ -852,8 +872,8 @@ function appPage(c, store, app, downloads) {
             ].filter(Boolean).join(" \u00b7 ");
 
             rows +=
-              `<div class="tp" style="margin-top:8px"><div class="meta">${esc(hm)}</div>` +
-              `<a class="btn" href="/d/${encodeURIComponent(app.id)}/${p.id}?v=${h.version}" rel="nofollow">${actionLabel(p.id, h)}</a></div>`;
+              `<div class="old-row"><div class="old-meta">${esc(hm)}</div>` +
+              `<a class="btn" href="/d/${encodeURIComponent(app.id)}/${p.id}?v=${encodeURIComponent(h.version)}" rel="nofollow">${actionLabel(p.id, h)}</a></div>`;
           }
 
           rows += `</details>`;
@@ -862,8 +882,15 @@ function appPage(c, store, app, downloads) {
         rows += `</div>`;
       }
 
+      const summaryLabel =
+        avail.length > 1
+          ? "All downloads & older versions"
+          : hasAnyHistory
+          ? "Older versions & checksum"
+          : "Checksum";
+
       body +=
-        `<details class="more"><summary>${avail.length > 1 ? "All downloads" : "Checksum"}</summary>${rows}</details>`;
+        `<details class="more" open><summary>${summaryLabel}</summary>${rows}</details>`;
     }
   } else {
     body +=
@@ -1116,19 +1143,25 @@ export default {
 
       /* SELECT REQUESTED VERSION */
       let pick = build;
+      const rawV = str(url.searchParams.get("v"));
 
-      const wantV = parseInt(
-        url.searchParams.get("v") || "",
-        10
-      );
+      if (rawV !== "") {
+        const wantV = parseInt(rawV, 10);
 
-      if (wantV > 0 && wantV !== build.version) {
-        pick = build.history.find(
-          (h) => h.version === wantV
-        );
+        if (!Number.isFinite(wantV) || wantV <= 0) {
+          return notFound(c, "Invalid version requested.");
+        }
 
-        if (!pick) {
-          return notFound(c, "This version was not found.");
+        if (wantV !== build.version) {
+          const foundOld = build.history.find(
+            (h) => Number(h.version) === wantV
+          );
+
+          if (!foundOld) {
+            return notFound(c, "This version was not found.");
+          }
+
+          pick = foundOld;
         }
       }
 
