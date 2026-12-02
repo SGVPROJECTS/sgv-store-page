@@ -551,15 +551,48 @@ h2.cat-h{margin:0;font-size:1.18rem;font-weight:700;letter-spacing:-.01em}
   background:var(--surface-2);border:1px solid var(--line)
 }
 
-/* STRIPS & STATES */
-.tstrip{display:flex;gap:12px;overflow-x:auto;scroll-snap-type:x mandatory;padding-bottom:6px}
-.tstrip a{flex:none;scroll-snap-align:start;width:min(340px,84%)}
-.tstrip.one a{width:100%}
-.tstrip img{
-  display:block;width:100%;aspect-ratio:16/9;object-fit:cover;
-  border-radius:16px;border:1px solid var(--line);
-  background:var(--surface-2);box-shadow:var(--shadow-sm)
+/* THUMBNAIL PREVIEW (2 PER ROW) */
+.tstrip{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:10px
 }
+.tstrip.one{
+  grid-template-columns:minmax(0,1fr);
+  max-width:460px
+}
+.tstrip a{
+  display:block;min-width:0;border-radius:12px;overflow:hidden;
+  border:1px solid var(--line);background:var(--surface-2);
+  box-shadow:var(--shadow-sm);transition:transform .16s ease,border-color .16s ease
+}
+.tstrip a:hover{
+  transform:translateY(-2px);border-color:var(--line-strong)
+}
+.tstrip img{
+  display:block;width:100%;height:112px;object-fit:cover
+}
+
+/* LIST PREVIEW (SCREENSHOTS) */
+.shots{
+  display:flex;flex-direction:column;gap:10px
+}
+.shots a{
+  display:flex;align-items:center;justify-content:center;
+  background:var(--surface);border:1px solid var(--line);
+  border-radius:14px;padding:8px;box-shadow:var(--shadow-sm);
+  transition:border-color .16s ease,transform .16s ease
+}
+.shots a:hover{
+  border-color:var(--line-strong);transform:translateY(-1px)
+}
+.shots img{
+  display:block;max-width:100%;width:auto;height:auto;max-height:360px;
+  border-radius:10px;background:var(--surface-2)
+}
+.shots img.land{max-height:240px}
+
+/* STATES */
 .empty{
   padding:56px 18px;text-align:center;color:var(--muted);
   background:var(--surface);border:1px dashed var(--line-strong);
@@ -677,23 +710,12 @@ details.more[open]>summary::after{content:"\u25b4"}
   transform:translateY(-1px)
 }
 
-/* SCREENSHOTS, ABOUT, TAGS, DEV */
+/* ABOUT, TAGS, DEV */
 .sec{
   display:flex;align-items:center;justify-content:space-between;
   font-size:1.12rem;margin:28px 0 12px;font-weight:700;
   letter-spacing:-.01em
 }
-.shots{
-  display:flex;gap:12px;overflow-x:auto;
-  scroll-snap-type:x mandatory;padding-bottom:8px
-}
-.shots a{flex:none;scroll-snap-align:start}
-.shots img{
-  display:block;height:330px;width:auto;max-width:none;
-  border-radius:16px;border:1px solid var(--line);
-  background:var(--surface-2);box-shadow:var(--shadow-sm)
-}
-.shots img.land{height:195px}
 .desc-card{
   background:var(--surface);border:1px solid var(--line);
   border-radius:18px;padding:18px;box-shadow:var(--shadow-sm)
@@ -747,7 +769,8 @@ footer .pw{
   .hero .ico{width:76px;height:76px;font-size:1.9rem}
   .hero h1{font-size:1.38rem}
   .detail-box{padding:16px;border-radius:18px}
-  .shots img{height:270px}
+  .tstrip img{height:92px}
+  .shots img{max-height:280px}
 }
 `;
 
@@ -1190,13 +1213,13 @@ function appPage(c, store, app, downloads) {
   const th = thumbsHtml(app, c);
 
   if (th) {
-    body += `<h2 class="sec">Preview</h2>${th}`;
+    body += `<h2 class="sec">Thumbnail preview</h2>${th}`;
   }
 
   const shots = shotsHtml(app, c);
 
   if (shots) {
-    body += `<h2 class="sec">Screenshots</h2>${shots}`;
+    body += `<h2 class="sec">List preview</h2>${shots}`;
   }
 
   if (app.desc) {
