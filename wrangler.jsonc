@@ -1,5 +1,9 @@
 {
   "name": "sgv-app-store",
   "main": "worker.js",
-  "compatibility_date": "2026-12-01"
+  "compatibility_date": "2026-12-01",
+  // Download counter (optional). Wrangler creates this KV namespace itself on the next deploy.
+  // If the Cloudflare build ever complains about it, delete these 3 lines: the store works without them,
+  // it just shows the number of platforms instead of the download count.
+  "kv_namespaces": [{ "binding": "STATS" }]
 }
