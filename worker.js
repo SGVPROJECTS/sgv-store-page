@@ -3,7 +3,7 @@
  * Paste this whole file into: Workers & Pages -> your Worker -> Edit code -> Deploy.
  *
  * Reads apps.json from the central repo (SGVPROJECTS/sgv-app-store, main) and renders:
- *   /                 store home: categories -> apps      (?c=<categoryId> filters one category)
+ *   /                 store home: categories -> apps      (?c=<categoryId> filters one category, ?q=<text> searches name + description)
  *   /a/<appId>        one app: Install / Download per platform (Android, Windows, Portable)
  *   /d/<appId>/<plat> 302 redirect to that package on the app repo's GitHub release
  *   /healthz          plain "ok" (for a quick check)
@@ -226,6 +226,11 @@ header p{margin:4px 0 0;color:var(--muted);font-size:.95rem}
 details{margin-top:8px;color:var(--muted);font-size:.85rem}
 summary{cursor:pointer}
 code{display:block;word-break:break-all;margin-top:4px;font:12px/1.4 ui-monospace,Menlo,Consolas,monospace;color:var(--text)}
+.search{display:flex;gap:8px;margin:12px 0 4px}
+.search input{flex:1;min-width:0;padding:10px 14px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--text);font:inherit}
+.search button{padding:10px 18px;border:0;border-radius:10px;background:var(--brand);color:var(--brand-text);font:inherit;font-weight:600}
+.found{color:var(--muted);font-size:.9rem;margin:10px 0}
+.found a{color:var(--brand)}
 footer{margin-top:30px;text-align:center;color:var(--muted);font-size:.8rem}
 `;
 
@@ -248,7 +253,7 @@ ${body}
       "content-type": "text/html; charset=utf-8",
       "cache-control": "public, max-age=60",
       "content-security-policy":
-        "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' https://github.com https://*.githubusercontent.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' https://github.com https://*.githubusercontent.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
       "x-content-type-options": "nosniff",
       "referrer-policy": "no-referrer",
     },
@@ -267,7 +272,33 @@ function catName(store, id) {
   return k ? k.name : "Others";
 }
 
+function cardHtml(a, c) {
+  const tags = PLATFORMS.filter((p) => a.builds[p.id]).map((p) => `<span class="tag">${p.name}</span>`).join("");
+  return `<a class="card" href="/a/${encodeURIComponent(a.id)}">${iconHtml(a, c)}<div class="t"><h3>${esc(a.name)}</h3>` +
+    `<p>${esc(a.desc)}</p><div class="tags">${tags || '<span class="tag">No package yet</span>'}</div></div></a>`;
+}
+
+function byName(a, b) { return a.name.localeCompare(b.name); }
+
+function searchBar(q) {
+  return `<form class="search" action="/" method="get" role="search"><input type="search" name="q" value="${esc(q)}" ` +
+    `placeholder="Search apps" maxlength="60" autocomplete="off" aria-label="Search apps"><button type="submit">Search</button></form>`;
+}
+
 function homePage(c, store, url) {
+  const q = str(url.searchParams.get("q")).slice(0, 60);
+
+  // search: flat result list over all categories (name + description, case-insensitive)
+  if (q) {
+    const needle = q.toLowerCase();
+    const hits = store.apps.filter((a) => (a.name + " " + a.desc).toLowerCase().includes(needle)).sort(byName);
+    let body = searchBar(q) + `<p class="found">${hits.length} ${hits.length === 1 ? "result" : "results"} for \u201c${esc(q)}\u201d \u00b7 <a href="/">Clear</a></p>`;
+    body += hits.length
+      ? `<section class="grid">${hits.map((a) => cardHtml(a, c)).join("")}</section>`
+      : `<div class="empty">No app matches your search.</div>`;
+    return page(c, q + " - " + c.storeName, body);
+  }
+
   const wanted = str(url.searchParams.get("c"));
   const shownCats = [];
   for (const k of store.cats) if (store.apps.some((a) => a.category === k.id)) shownCats.push(k);
@@ -279,21 +310,18 @@ function homePage(c, store, url) {
     chips += `<a class="chip${active === k.id ? " on" : ""}" href="/?c=${encodeURIComponent(k.id)}">${esc(k.name)}</a>`;
   }
 
-  let body = shownCats.length ? `<nav class="chips">${chips}</nav>` : "";
+  let body = store.apps.length ? searchBar("") : "";
+  if (shownCats.length) body += `<nav class="chips">${chips}</nav>`;
   let any = false;
   for (const k of shownCats) {
     if (active && active !== k.id) continue;
     const list = store.apps
       .filter((a) => (k.id === "_others" ? a.category === "" : a.category === k.id))
-      .sort((a, b) => a.name.localeCompare(b.name));
+      .sort(byName);
     if (!list.length) continue;
     any = true;
     body += `<h2 style="font-size:1.1rem;margin:18px 0 8px">${esc(k.name)}</h2><section class="grid">`;
-    for (const a of list) {
-      const tags = PLATFORMS.filter((p) => a.builds[p.id]).map((p) => `<span class="tag">${p.name}</span>`).join("");
-      body += `<a class="card" href="/a/${encodeURIComponent(a.id)}">${iconHtml(a, c)}<div class="t"><h3>${esc(a.name)}</h3>` +
-        `<p>${esc(a.desc)}</p><div class="tags">${tags || '<span class="tag">No package yet</span>'}</div></div></a>`;
-    }
+    for (const a of list) body += cardHtml(a, c);
     body += `</section>`;
   }
   if (!any) body += `<div class="empty">No apps in the store yet.</div>`;
