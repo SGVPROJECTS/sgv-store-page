@@ -73,6 +73,7 @@ const ICONS = {
   person: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z",
   retry: "M17.65 6.35A7.96 7.96 0 0 0 12 4a8 8 0 1 0 7.74 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z",
   image: "M21 19V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2zM8.5 13.5l2.5 3 3.5-4.5 4.5 6H5l3.5-4.5z",
+  share: "M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7a3.3 3.3 0 0 0 0-1.4l7.05-4.11A3 3 0 1 0 15 5c0 .24.04.47.09.7L8.04 9.81a3 3 0 1 0 0 4.38l7.12 4.16c-.05.21-.08.43-.08.65a2.92 2.92 0 1 0 2.92-2.92z",
 };
 
 function ic(name, cls) {
@@ -431,6 +432,13 @@ button{font:inherit;color:inherit}
 .hero h1{margin:0;font-family:"Orbitron",sans-serif;font-size:1.05rem;line-height:1.25}
 .hero .pub{display:inline-block;margin-top:3px;color:var(--brand);font-weight:700;font-size:.9rem}
 .hero .sub{color:var(--muted);font-size:.82rem}
+.hero .hi{flex:1;min-width:0}
+.shr{flex:none;align-self:flex-start;width:40px;height:40px;border-radius:50%;border:1px solid var(--line);background:var(--card);display:flex;align-items:center;justify-content:center;padding:0;cursor:pointer}
+.shr .ic{width:20px;height:20px;color:var(--brand)}
+.shbox{display:flex;flex-wrap:wrap;gap:7px;margin:0 0 12px;padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--bar)}
+.shbox[hidden]{display:none}
+.shbox a,.shbox button{display:inline-flex;align-items:center;gap:5px;padding:6px 13px;border-radius:99px;border:1px solid var(--line);background:var(--card);font-weight:700;font-size:.85rem;cursor:pointer}
+.shbox input{width:100%;min-width:0;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--text);font:inherit;font-size:.82rem;padding:6px 8px}
 .stats{display:flex;align-items:stretch;margin:4px 0 14px;border:1px solid var(--line);border-radius:12px;background:var(--card);padding:8px 0}
 .stats .s{flex:1;text-align:center;padding:0 6px;border-left:1px solid var(--line)}
 .stats .s:first-child{border-left:0}
@@ -571,6 +579,37 @@ function run(a){
   return pump().then(function(){done(chunks,got);});
  }).catch(function(){if(ctl.signal.aborted){reset();return;}fail();});
 }
+})();`;
+}
+
+/* ----------------------------------------------------------------- share */
+
+/** Share panel, used when the browser has no native share sheet. */
+function shareBox(c, app) {
+  const link = (c.origin || "") + "/a/" + enc(app.id);
+  const text = app.name + " - " + c.storeName;
+  return `<div class="shbox" hidden>` +
+    `<a href="${esc("https://wa.me/?text=" + enc(text + "\n" + link))}" target="_blank" rel="noopener noreferrer">WhatsApp</a>` +
+    `<a href="${esc("https://t.me/share/url?url=" + enc(link) + "&text=" + enc(text))}" target="_blank" rel="noopener noreferrer">Telegram</a>` +
+    `<button type="button" class="cpy">Copy link</button>` +
+    `<input type="text" readonly value="${esc(link)}" aria-label="App link"></div>`;
+}
+
+function shareScript() {
+  return `(function(){
+var b=document.querySelector(".shr"),x=document.querySelector(".shbox");
+if(!b||!x)return;
+var i=x.querySelector("input"),y=x.querySelector(".cpy");
+b.onclick=function(){
+ if(navigator.share){
+  navigator.share({title:b.getAttribute("data-title"),url:i.value}).catch(function(e){if(!e||e.name!=="AbortError")x.hidden=false;});
+ }else x.hidden=!x.hidden;
+};
+function ok(){y.textContent="Copied \\u2713";setTimeout(function(){y.textContent="Copy link";},1800);}
+function old(){i.focus();i.select();try{if(document.execCommand("copy"))ok();}catch(e){}}
+y.onclick=function(){
+ if(navigator.clipboard)navigator.clipboard.writeText(i.value).then(ok,old);else old();
+};
 })();`;
 }
 
@@ -834,9 +873,11 @@ function appPage(c, store, app, downloads) {
   const pr = primaryBuild(app, c);
   const pub = (c.site && c.site.publisher) || "";
   let body = `<a class="back" href="/${app.category ? "?c=" + enc(app.category) : ""}">${ic("back")}${esc(catName(store, app.category))}</a>`;
-  body += `<div class="hero">${iconHtml(app, c)}<div><h1>${esc(app.name)}</h1>` +
+  body += `<div class="hero">${iconHtml(app, c)}<div class="hi"><h1>${esc(app.name)}</h1>` +
     (pub ? `<a class="pub" href="#dev">${esc(pub)}</a>` : "") +
-    `<div class="sub">${esc(catName(store, app.category))}</div></div></div>`;
+    `<div class="sub">${esc(catName(store, app.category))}</div></div>` +
+    `<button type="button" class="shr" data-title="${esc(app.name + " - " + c.storeName)}" aria-label="Share app link" title="Share">${ic("share")}</button></div>` +
+    shareBox(c, app);
 
   if (pr) {
     const avail = PLATFORMS.filter((p) => app.builds[p.id] && safeDownload(app.builds[p.id].url, c, app));
@@ -894,7 +935,7 @@ function appPage(c, store, app, downloads) {
   }
   if (!image) image = imgSrc(app, "icon", app.icon, c) || "";
   const desc = app.desc || ("Download " + app.name + (pub ? " by " + pub : "") + " from " + c.storeName + ".");
-  return page(c, app.name + " - " + c.storeName, body, 200, "", dlScript(),
+  return page(c, app.name + " - " + c.storeName, body, 200, "", dlScript() + "\n" + shareScript(),
     { desc, image, wide, path: "/a/" + enc(app.id) });
 }
 
