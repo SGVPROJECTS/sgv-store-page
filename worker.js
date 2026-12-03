@@ -3,7 +3,9 @@
  * Paste this whole file into: Workers & Pages -> your Worker -> Edit code -> Deploy.
  *
  * Reads apps.json from the central repo (SGVPROJECTS/sgv-app-store, main) and renders:
- *   /                 store home: one horizontal row per category (thumbnail cards + list cards)
+ *   /                 store home: categories that have many apps (BIG_CATEGORY_MIN or more) get their own section;
+ *                     every other app is gathered in one "More apps" section. Everything is a list preview (icon + name),
+ *                     thumbnails are only shown on the app's own page.
  *                     ?c=<categoryId> shows one category fully, ?q=<text> searches name + description
  *   /a/<appId>        one app: Install / Download with live progress, screenshots, description
  *   /d/<appId>/<plat> 302 redirect to that package on the app repo's GitHub release (no-JS fallback)
@@ -11,8 +13,8 @@
  *   /healthz          plain "ok"
  *
  * apps.json additions (all optional):
- *   app   : "preview": "thumb" | "list"     (default: thumb if the app has thumbnails, else list)
- *   store : "photo" (https image URL), "role", "facebook", "instagram", "github" (handle or full URL)
+ *   store : "photo" (https image URL), "role", "facebook", "instagram", "github" (handle, @handle, or a link with or
+ *           without https://). These show as buttons in the footer and on every app page.
  *           if "photo" is empty and "github" is set, the GitHub avatar is used.
  *
  * Optional settings (Worker -> Settings -> Variables): OWNER, REPO, BRANCH, PATH, STORE_NAME, GH_TOKEN (secret).
@@ -37,6 +39,10 @@ const PHOTO_HOSTS = ["github.com", "avatars.githubusercontent.com", "raw.githubu
 
 const FRESH_SECONDS = 60;
 let lastGood = null;
+
+// A category with at least this many apps gets its own section on the home page.
+// Apps of smaller categories are listed together under "More apps".
+const BIG_CATEGORY_MIN = 3;
 
 /* ------------------------------------------------------------------ icons */
 
@@ -99,29 +105,44 @@ async function fetchAppsJson(c) {
     headers.Authorization = "Bearer " + c.token;
     headers.Accept = "application/vnd.github.raw+json";
   } else {
-    url = `https://raw.githubusercontent.com/${c.owner}/${c.repo}/${c.branch}/${c.path}`;
+    // ?cb= changes every minute, so GitHub's own raw cache (about 5 min) cannot keep serving an old apps.json
+    url = `https://raw.githubusercontent.com/${c.owner}/${c.repo}/${c.branch}/${c.path}?cb=${Math.floor(Date.now() / (FRESH_SECONDS * 1000))}`;
   }
   const res = await fetch(url, { headers, cf: { cacheTtl: FRESH_SECONDS, cacheEverything: true } });
   if (!res.ok) throw new Error("apps.json: HTTP " + res.status);
   return parseStore(await res.text());
 }
 
-/** "name", "@name" or a full https URL of the given site -> { url, h } or null */
-function social(v, host) {
-  v = str(v);
-  if (!v) return null;
-  if (/^https:\/\//i.test(v)) {
-    try {
-      const u = new URL(v);
-      if (u.username || u.password) return null;
-      if (u.hostname.replace(/^(www|m)\./, "") !== host) return null;
-      const seg = u.pathname.split("/").filter(Boolean)[0] || "";
-      return { url: u.toString(), h: seg ? "@" + seg.replace(/^@/, "") : host };
-    } catch (e) { return null; }
+const SOCIAL = {
+  facebook: { label: "Facebook", hosts: ["facebook.com", "fb.com", "fb.me"], base: "https://www.facebook.com/" },
+  instagram: { label: "Instagram", hosts: ["instagram.com", "instagr.am"], base: "https://www.instagram.com/" },
+  github: { label: "GitHub", hosts: ["github.com"], base: "https://github.com/" },
+};
+
+/**
+ * Social handle -> { url, h } or null. Accepts "name", "@name", "facebook.com/name", "www.instagram.com/name/"
+ * and full https:// links (query strings and #parts are dropped). The link must belong to that site.
+ */
+function social(v, kind) {
+  const def = SOCIAL[kind];
+  v = str(v).slice(0, 200);
+  if (!def || !v) return null;
+  if (/^(https?:\/\/|www\.|m\.|[a-z0-9-]+(\.[a-z0-9-]+)+\/)/i.test(v)) {
+    let u;
+    try { u = new URL(/^https?:\/\//i.test(v) ? v : "https://" + v); } catch (e) { return null; }
+    if (u.username || u.password) return null;
+    const host = u.hostname.toLowerCase().replace(/^(www|m|mobile|web)\./, "");
+    if (!def.hosts.includes(host)) return null;
+    const segs = u.pathname.split("/").filter(Boolean);
+    const seg = segs[0] || "";
+    const keepQuery = kind === "facebook" && seg === "profile.php";
+    const url = "https://" + u.hostname + u.pathname + (keepQuery ? u.search : "");
+    const ok = /^[A-Za-z0-9._-]{1,50}$/.test(seg.replace(/^@/, "")) && !keepQuery;
+    return { url, h: ok ? "@" + seg.replace(/^@/, "") : def.label };
   }
-  const h = v.replace(/^@/, "");
+  const h = v.replace(/^@/, "").replace(/\/+$/, "");
   if (!/^[A-Za-z0-9._-]{1,50}$/.test(h)) return null;
-  return { url: `https://${host}/${h}`, h: "@" + h };
+  return { url: def.base + h, h: "@" + h };
 }
 
 function photoUrl(v, gh) {
@@ -163,6 +184,7 @@ function parseStore(text) {
       const history = [];
       for (const h of arr(o.history)) {
         if (!h || typeof h !== "object" || !str(h.url) || !(Number(h.version) > 0)) continue;
+        if (isHidden(h)) continue;   // hidden by the owner (admin app): not listed, not downloadable
         history.push({
           url: str(h.url),
           size: Number(h.size) > 0 ? Number(h.size) : 0,
@@ -190,7 +212,6 @@ function parseStore(text) {
       if (!url) continue;
       shots.push({ url, w: Number(sh.w) > 0 ? Math.round(Number(sh.w)) : 0, h: Number(sh.h) > 0 ? Math.round(Number(sh.h)) : 0 });
     }
-    const pv = str(x.preview).toLowerCase();
     apps.push({
       id,
       name: str(x.name) || id,
@@ -201,7 +222,6 @@ function parseStore(text) {
       icon: str(x.icon),
       thumbs,
       builds,
-      preview: pv === "list" || pv === "thumb" ? pv : "",
     });
   }
   const known = new Set(cats.map((k) => k.id));
@@ -209,7 +229,7 @@ function parseStore(text) {
   const st = root && root.store && typeof root.store === "object" ? root.store : {};
   const email = str(st.email).slice(0, 100);
   const website = str(st.website).slice(0, 200);
-  const gh = social(st.github, "github.com");
+  const gh = social(st.github, "github");
   const info = {
     publisher: str(st.publisher).slice(0, 60),
     role: str(st.role).slice(0, 40),
@@ -218,8 +238,8 @@ function parseStore(text) {
     website: /^https:\/\/[^\s"'<>]+$/.test(website) ? website : "",
     address: str(st.address).slice(0, 200),
     photo: photoUrl(st.photo, gh),
-    facebook: social(st.facebook, "facebook.com"),
-    instagram: social(st.instagram, "instagram.com"),
+    facebook: social(st.facebook, "facebook"),
+    instagram: social(st.instagram, "instagram"),
     github: gh,
   };
   return { cats, apps, info };
@@ -227,7 +247,7 @@ function parseStore(text) {
 
 async function loadStore(c, ctx) {
   const cache = caches.default;
-  const key = new Request(`https://sgv-store-cache.invalid/${c.owner}/${c.repo}/${c.branch}/${c.path}`);
+  const key = new Request(`https://sgv-store-cache.invalid/v3/${c.owner}/${c.repo}/${c.branch}/${c.path}`);
   const hit = await cache.match(key);
   if (hit) {
     try {
@@ -258,6 +278,12 @@ async function loadStore(c, ctx) {
 function arr(v) { return Array.isArray(v) ? v : []; }
 function str(v) { return typeof v === "string" ? v.trim() : ""; }
 function enc(s) { return encodeURIComponent(s); }
+
+/** hidden flag of an old version: true / "true" / 1 (the admin app writes true) */
+function isHidden(h) {
+  const v = h && h.hidden;
+  return v === true || v === 1 || (typeof v === "string" && v.trim().toLowerCase() === "true");
+}
 
 function esc(s) {
   return String(s == null ? "" : s)
@@ -380,20 +406,12 @@ button{font:inherit;color:inherit}
 .ch .all{display:flex;align-items:center;color:var(--brand);font-size:.85rem;font-weight:700}
 .ch .all .ic{width:1.3em;height:1.3em}
 
-.hrow{display:flex;gap:9px;overflow-x:auto;scroll-snap-type:x proximity;padding:2px 0 6px;scrollbar-width:none}
-.hrow::-webkit-scrollbar,.lrow::-webkit-scrollbar,.shots::-webkit-scrollbar,.tstrip::-webkit-scrollbar{display:none}
-.tc{flex:none;width:158px;scroll-snap-align:start;border:1px solid var(--line);border-radius:12px;background:var(--card);overflow:hidden;box-shadow:var(--shadow);display:block}
-.tc .tm{display:flex;align-items:center;justify-content:center;width:100%;aspect-ratio:16/9;object-fit:cover;background:linear-gradient(135deg,var(--chip),var(--bar));color:var(--brand);overflow:hidden}
-.tc .tm .ic{width:30px;height:30px;opacity:.55}
-.tc img.tm{display:block}
-.tc .tb{display:flex;align-items:center;gap:7px;padding:7px}
+.lrow::-webkit-scrollbar,.shots::-webkit-scrollbar,.tstrip::-webkit-scrollbar{display:none}
 .lrow{display:grid;grid-auto-flow:column;grid-template-rows:repeat(3,auto);grid-auto-columns:min(250px,84%);gap:4px 10px;overflow-x:auto;scroll-snap-type:x proximity;margin-top:6px;padding-bottom:4px;scrollbar-width:none}
 .lrow .lc{scroll-snap-align:start}
 .lc{display:flex;align-items:center;gap:9px;padding:6px 4px;border-radius:12px}
-.lc:active,.tc:active{background:var(--chip)}
+.lc:active{background:var(--chip)}
 .lc>.ic{color:var(--muted);width:1.3em;height:1.3em}
-.gt{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:9px}
-.gt .tc{width:auto}
 .gl{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:4px 10px;margin-top:8px}
 .t{min-width:0;flex:1 1 0}
 .t h3{margin:0;font-size:.98rem;font-weight:700;line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -654,14 +672,6 @@ function iconHtml(app, c, small) {
   return `<div class="${cls}">${esc(letter)}</div>`;
 }
 
-function thumbHtml(app, c) {
-  for (let i = 0; i < app.thumbs.length; i++) {
-    const src = imgSrc(app, "t" + i, app.thumbs[i], c);
-    if (src) return `<img class="tm" src="${esc(src)}" alt="" loading="lazy">`;
-  }
-  return `<div class="tm">${ic("image")}</div>`;
-}
-
 function thumbsHtml(app, c) {
   let out = "", n = 0;
   for (let i = 0; i < app.thumbs.length; i++) {
@@ -692,22 +702,12 @@ function fmtCount(n) {
   return Math.floor(n / 100000) / 10 + "M+";
 }
 
-function previewType(a) {
-  if (a.preview === "list" || a.preview === "thumb") return a.preview;
-  return a.thumbs.length ? "thumb" : "list";
-}
-
 function subLine(a, c) {
   const pr = primaryBuild(a, c);
   const plats = PLATFORMS.filter((p) => a.builds[p.id] && safeDownload(a.builds[p.id].url, c, a));
   if (!plats.length) return "No package yet";
   const size = pr ? fmtSize(pr.b.size) : "";
   return plats.map((p) => ic(p.icon)).join("") + (size ? `<span>${esc(size)}</span>` : "");
-}
-
-function thumbCard(a, c) {
-  return `<a class="tc" href="/a/${enc(a.id)}">${thumbHtml(a, c)}<div class="tb">${iconHtml(a, c, true)}` +
-    `<div class="t"><h3>${esc(a.name)}</h3><div class="sub">${subLine(a, c)}</div></div></div></a>`;
 }
 
 function listCard(a, c) {
@@ -718,17 +718,9 @@ function listCard(a, c) {
 
 function byName(a, b) { return a.name.localeCompare(b.name); }
 
-function splitType(list) {
-  return { t: list.filter((a) => previewType(a) === "thumb"), l: list.filter((a) => previewType(a) === "list") };
-}
-
-/** Wrapped grids (used for one category, search results). */
-function gridBlocks(list, c) {
-  const { t, l } = splitType(list);
-  let h = "";
-  if (t.length) h += `<div class="gt">${t.map((a) => thumbCard(a, c)).join("")}</div>`;
-  if (l.length) h += `<div class="gl">${l.map((a) => listCard(a, c)).join("")}</div>`;
-  return h;
+/** Wrapped list of list-preview cards (used for one category, "More apps" and search results). */
+function listBlock(list, c) {
+  return `<div class="gl">${list.map((a) => listCard(a, c)).join("")}</div>`;
 }
 
 function homePage(c, store, url) {
@@ -741,34 +733,37 @@ function homePage(c, store, url) {
       .filter((a) => (a.name + " " + a.desc + " " + catName(store, a.category) + " " + pub).toLowerCase().includes(needle))
       .sort(byName);
     let body = `<p class="found">${hits.length} ${hits.length === 1 ? "result" : "results"} for \u201c${esc(q)}\u201d \u00b7 <a href="/">Clear</a></p>`;
-    body += hits.length ? gridBlocks(hits, c) : `<div class="empty">No app matches your search.</div>`;
+    body += hits.length ? listBlock(hits, c) : `<div class="empty">No app matches your search.</div>`;
     return page(c, q + " - " + c.storeName, body, 200, q);
   }
 
+  const inCat = (id) => store.apps.filter((a) => a.category === id).sort(byName);
   const wanted = str(url.searchParams.get("c"));
-  const shownCats = [];
-  for (const k of store.cats) if (store.apps.some((a) => a.category === k.id)) shownCats.push(k);
-  if (store.apps.some((a) => a.category === "")) shownCats.push({ id: "_others", name: "Others" });
-  const active = shownCats.some((k) => k.id === wanted) ? wanted : "";
-  const listOf = (k) => store.apps.filter((a) => (k.id === "_others" ? a.category === "" : a.category === k.id)).sort(byName);
 
-  if (active) {
-    const k = shownCats.find((x) => x.id === active);
-    let body = `<a class="back" href="/">${ic("back")}All apps</a>`;
-    body += `<div class="cat"><div class="ch"><h2>${ic("apps")}${esc(k.name)}</h2></div>${gridBlocks(listOf(k), c)}</div>`;
-    return page(c, k.name + " - " + c.storeName, body);
+  // big categories = their own section; every other app (small or unknown category) goes to "More apps"
+  const big = store.cats.filter((k) => inCat(k.id).length >= BIG_CATEGORY_MIN);
+  const bigIds = new Set(big.map((k) => k.id));
+  const rest = store.apps.filter((a) => !bigIds.has(a.category)).sort(byName);
+
+  if (wanted) {
+    const k = store.cats.find((x) => x.id === wanted);
+    const list = k ? inCat(k.id) : wanted === "_more" ? rest : [];
+    if (list.length) {
+      const title = k ? k.name : "More apps";
+      let body = `<a class="back" href="/">${ic("back")}All apps</a>`;
+      body += `<div class="cat"><div class="ch"><h2>${ic("apps")}${esc(title)}</h2></div>${listBlock(list, c)}</div>`;
+      return page(c, title + " - " + c.storeName, body);
+    }
   }
 
   let body = "";
-  for (const k of shownCats) {
-    const list = listOf(k);
-    if (!list.length) continue;
-    const { t, l } = splitType(list);
+  for (const k of big) {
     body += `<section class="cat"><div class="ch"><h2>${ic("apps")}${esc(k.name)}</h2>` +
-      `<a class="all" href="/?c=${enc(k.id)}">All${ic("chevron")}</a></div>`;
-    if (t.length) body += `<div class="hrow">${t.map((a) => thumbCard(a, c)).join("")}</div>`;
-    if (l.length) body += `<div class="lrow">${l.map((a) => listCard(a, c)).join("")}</div>`;
-    body += `</section>`;
+      `<a class="all" href="/?c=${enc(k.id)}">All${ic("chevron")}</a></div>` +
+      `<div class="lrow">${inCat(k.id).map((a) => listCard(a, c)).join("")}</div></section>`;
+  }
+  if (rest.length) {
+    body += `<section class="cat"><div class="ch"><h2>${ic("apps")}${big.length ? "More apps" : "All apps"}</h2></div>${listBlock(rest, c)}</section>`;
   }
   if (!body) body = `<div class="empty">No apps in the store yet.</div>`;
   return page(c, c.storeName, body);
