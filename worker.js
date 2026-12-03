@@ -60,8 +60,7 @@ async function fetchAppsJson(c) {
     headers.Authorization = "Bearer " + c.token;
     headers.Accept = "application/vnd.github.raw+json";
   } else {
-    // ?cb= changes every minute, so GitHub's own raw cache (about 5 min) cannot keep serving an old apps.json
-    url = `https://raw.githubusercontent.com/${c.owner}/${c.repo}/${c.branch}/${c.path}?cb=${Math.floor(Date.now() / (FRESH_SECONDS * 1000))}`;
+    url = `https://raw.githubusercontent.com/${c.owner}/${c.repo}/${c.branch}/${c.path}`;
   }
   const res = await fetch(url, { headers, cf: { cacheTtl: FRESH_SECONDS, cacheEverything: true } });
   if (!res.ok) throw new Error("apps.json: HTTP " + res.status);
@@ -95,7 +94,7 @@ function parseStore(text) {
       const history = [];
       for (const h of arr(o.history)) {
         if (!h || typeof h !== "object" || !str(h.url) || !(Number(h.version) > 0)) continue;
-        if (isHidden(h)) continue;   // hidden by the owner (admin app): not listed, not downloadable
+        if (h.hidden === true) continue;   // hidden by the owner (admin app): not listed, not downloadable
         history.push({
           url: str(h.url),
           size: Number(h.size) > 0 ? Number(h.size) : 0,
@@ -154,7 +153,7 @@ function parseStore(text) {
 
 async function loadStore(c, ctx) {
   const cache = caches.default;
-  const key = new Request(`https://sgv-store-cache.invalid/v3/${c.owner}/${c.repo}/${c.branch}/${c.path}`);
+  const key = new Request(`https://sgv-store-cache.invalid/${c.owner}/${c.repo}/${c.branch}/${c.path}`);
   const hit = await cache.match(key);
   if (hit) {
     try {
@@ -184,12 +183,6 @@ async function loadStore(c, ctx) {
 
 function arr(v) { return Array.isArray(v) ? v : []; }
 function str(v) { return typeof v === "string" ? v.trim() : ""; }
-
-/** hidden flag of an old version: true / "true" / 1 (the admin app writes true) */
-function isHidden(h) {
-  const v = h && h.hidden;
-  return v === true || v === 1 || (typeof v === "string" && v.trim().toLowerCase() === "true");
-}
 
 function esc(s) {
   return String(s == null ? "" : s)
