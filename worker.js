@@ -623,7 +623,25 @@ function footerHtml(c) {
     `<div class="pw"><span>\u00a9 ${year} ${esc(s.publisher || c.storeName)}. All rights reserved.</span><span>Powered by <b>${esc(POWERED_BY)}</b></span></div></div></footer>`;
 }
 
-function page(c, title, body, status, q, script) {
+/** Link preview tags (WhatsApp, Telegram, Facebook, X ...): meta = { desc, image (path on this site), path }. */
+function metaTags(c, title, meta) {
+  meta = meta || {};
+  const origin = c.origin || "";
+  const desc = (meta.desc || "Download apps from " + c.storeName + ".").replace(/\s+/g, " ").trim().slice(0, 200);
+  let h = `<meta name="description" content="${esc(desc)}">\n` +
+    `<meta property="og:site_name" content="${esc(c.storeName)}">\n<meta property="og:type" content="website">\n` +
+    `<meta property="og:title" content="${esc(title)}">\n<meta property="og:description" content="${esc(desc)}">\n`;
+  if (origin) h += `<meta property="og:url" content="${esc(origin + (meta.path || "/"))}">\n`;
+  if (origin && meta.image) {
+    const img = origin + meta.image;
+    h += `<meta property="og:image" content="${esc(img)}">\n<meta property="og:image:secure_url" content="${esc(img)}">\n` +
+      `<meta name="twitter:card" content="${meta.wide ? "summary_large_image" : "summary"}">\n<meta name="twitter:image" content="${esc(img)}">\n`;
+  } else h += `<meta name="twitter:card" content="summary">\n`;
+  h += `<meta name="twitter:title" content="${esc(title)}">\n<meta name="twitter:description" content="${esc(desc)}">\n`;
+  return h;
+}
+
+function page(c, title, body, status, q, script, meta) {
   const html = `<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8">
@@ -632,7 +650,7 @@ function page(c, title, body, status, q, script) {
 <meta name="theme-color" content="#fbfaff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0e0d16" media="(prefers-color-scheme: dark)">
 <title>${esc(title)}</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
+${metaTags(c, title, meta)}<link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="${FONTS_HREF}">
 <style>${CSS}</style>
@@ -864,7 +882,20 @@ function appPage(c, store, app, downloads) {
   for (const p of PLATFORMS) if (app.builds[p.id] && safeDownload(app.builds[p.id].url, c, app)) pills += `<span class="pill">${ic(p.icon)}${p.name}</span>`;
   body += `<div class="pills">${pills}</div>`;
   body += devHtml(c);
-  return page(c, app.name + " - " + c.storeName, body, 200, "", dlScript());
+  // link preview: first thumbnail, else first screenshot, else the icon
+  let image = "", wide = false;
+  for (let i = 0; i < app.thumbs.length && !image; i++) {
+    const p = imgSrc(app, "t" + i, app.thumbs[i], c);
+    if (p) { image = p; wide = true; }
+  }
+  for (let i = 0; i < app.shots.length && !image; i++) {
+    const p = imgSrc(app, "s" + i, app.shots[i].url, c);
+    if (p) { image = p; wide = app.shots[i].w > app.shots[i].h; }
+  }
+  if (!image) image = imgSrc(app, "icon", app.icon, c) || "";
+  const desc = app.desc || ("Download " + app.name + (pub ? " by " + pub : "") + " from " + c.storeName + ".");
+  return page(c, app.name + " - " + c.storeName, body, 200, "", dlScript(),
+    { desc, image, wide, path: "/a/" + enc(app.id) });
 }
 
 function notFound(c, text) {
@@ -946,6 +977,7 @@ export default {
   async fetch(request, env, ctx) {
     const c = cfg(env);
     const url = new URL(request.url);
+    c.origin = url.origin;
 
     if (request.method !== "GET" && request.method !== "HEAD") {
       return new Response("Method not allowed", { status: 405, headers: { allow: "GET, HEAD" } });
